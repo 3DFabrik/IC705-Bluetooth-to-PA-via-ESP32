@@ -18,7 +18,8 @@ Die Steuerung erfolgt ohne PC. Anzeige, Tasten und eine kleine Weboberfläche re
 - ICOM IC-705 mit Classic Bluetooth
 - LilyGO TTGO T-Display **v1.1** (ESP32 mit Classic Bluetooth; ESP32-S3 und reine BLE-Module funktionieren nicht)
 - PA mit PTT-Eingang; für automatische Bandumschaltung eine PA mit XIEGU-Bandspannung, zum Beispiel XPA125B oder Micro PA50
-- USB-Kabel für Stromversorgung und gegebenenfalls Firmware-Update
+- USB-Kabel für Stromversorgung und Firmware-Update
+- Für das Flashen einer fertigen Binary: Python mit `esptool` oder das Espressif Flash Download Tool
 
 Am IC-705 muss Bluetooth eingeschaltet und CI-V über Bluetooth nutzbar sein. Der Gerätename des Steuergeräts ist **ESP32-XPA125B**.
 
@@ -65,6 +66,35 @@ Klinke 3,5 mm auf der Rückseite:
 ![Micro PA50 Klinkenstecker 3,5 mm mit Pinbelegung](handbuch/stecker-klinke.png)
 
 Mit gestecktem Klinkenstecker sind RF-VOX und die manuelle Bandwahl der PA abgeschaltet. Die PA muss auf das XIEGU-Protokoll stehen: FN-Taste mehrfach drücken, bis **XIEGU** erscheint. Die Micro PA50 arbeitet nur von 80 m bis 10 m; 160 m und 6 m werden von der PA selbst umgangen.
+
+## Firmware flashen
+
+Fertige Dateien liegen unter den [GitHub-Releases](https://github.com/3DFabrik/IC705-Bluetooth-to-PA-via-ESP32/releases). PlatformIO ist dafür nicht nötig.
+
+| Datei | Verwendung | Flash-Adresse |
+|---|---|---|
+| `IC705-XPA125B.bin` | Erstinstallation oder Wiederherstellung | `0x0` |
+| `firmware.bin` | Update eines bereits eingerichteten Geräts | `0x10000` |
+
+Das Komplettimage überschreibt den gesamten Flash. Gespeicherte Werte wie WLAN, Bandkorrekturen und die Bluetooth-Adresse der IC-705 gehen dabei verloren. Ein Update mit `firmware.bin` lässt diese Werte stehen.
+
+1. TTGO per USB an den PC anschließen. In Windows erscheint ein COM-Port, oft über einen CH9102- oder CP2104-Treiber.
+2. Python installieren und einmalig `python -m pip install esptool` ausführen.
+3. Erstinstallation, Port anpassen:
+
+```
+python -m esptool --chip esp32 --port COM9 --baud 460800 write_flash 0x0 IC705-XPA125B.bin
+```
+
+4. Update eines schon laufenden Geräts:
+
+```
+python -m esptool --chip esp32 --port COM9 --baud 460800 write_flash 0x10000 firmware.bin
+```
+
+Wenn der Flashvorgang nicht startet, die untere Taste **BOOT** gedrückt halten, USB neu stecken und die Taste erst loslassen, wenn `esptool` die Verbindung hat. Nach dem Schreiben startet das Display neu.
+
+Wer die Firmware selbst baut, nutzt PlatformIO: `pio run` erzeugt dieselben Dateien in `dist/`, `pio run -t upload` schreibt sie direkt auf den angeschlossenen TTGO.
 
 ## Erstinbetriebnahme
 
@@ -213,7 +243,7 @@ Die IC-705-Leistung ist für die PA zu hoch. Sendeleistung am Funkgerät reduzie
 
 ## Firmware
 
-Das Projekt wird mit PlatformIO für das Board `lilygo-t-display` gebaut. Der serielle Monitor läuft mit 115200 Baud. Quelltexte liegen in `CIV_template/`.
+Das Projekt wird mit PlatformIO für das Board `lilygo-t-display` gebaut. Der serielle Monitor läuft mit 115200 Baud. Quelltexte liegen in `CIV_template/`. Fertige Binaries und die Flash-Befehle stehen unter [Firmware flashen](#firmware-flashen).
 
 Wichtige Dateien:
 

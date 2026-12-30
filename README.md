@@ -17,7 +17,27 @@ Dieses Repository ist eine Weiterentwicklung des Projekts **ESP32-IC705BT-PA** v
 ## Dokumentation und Build
 
 - Deutsches Handbuch: [HANDBUCH.md](HANDBUCH.md), als PDF [HANDBUCH.pdf](HANDBUCH.pdf)
+- Fertige Firmware zum Flashen: [Releases](https://github.com/3DFabrik/IC705-Bluetooth-to-PA-via-ESP32/releases)
 - Der Build läuft mit PlatformIO: `pio run` bzw. `pio run -t upload`; die Konfiguration steht in [platformio.ini](platformio.ini)
+- Nach dem Build liegen die Flash-Dateien in `dist/`: `IC705-XPA125B.bin` für die Erstinstallation ab Adresse `0x0`, `firmware.bin` für Updates ab Adresse `0x10000`
+
+### Firmware ohne PlatformIO flashen
+
+Die aktuelle Binary hängt an jedem Release-Tag `v*`. GitHub Actions baut sie und lädt sie automatisch hoch.
+
+Erstinstallation, Port anpassen:
+
+```
+python -m esptool --chip esp32 --port COM9 --baud 460800 write_flash 0x0 IC705-XPA125B.bin
+```
+
+Update ohne Verlust der gespeicherten Einstellungen:
+
+```
+python -m esptool --chip esp32 --port COM9 --baud 460800 write_flash 0x10000 firmware.bin
+```
+
+`esptool` lässt sich mit `python -m pip install esptool` nachinstallieren. Alternativ geht das grafische [Flash Download Tool](https://www.espressif.com/en/support/download/other-tools) von Espressif.
 
 ---
 
