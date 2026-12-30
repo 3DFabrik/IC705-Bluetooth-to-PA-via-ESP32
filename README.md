@@ -1,3 +1,28 @@
+# IC705 Bluetooth to PA via ESP32
+
+Dieses Repository ist eine Weiterentwicklung des Projekts **ESP32-IC705BT-PA** von Heiko, DL1BZ.
+
+- Originaldateien: https://github.com/dl1bz/ESP32-IC705BT-PA
+- Das Original ist vom Autor archiviert und wird dort nicht mehr gepflegt.
+- Der gesamte ursprüngliche Code, die Credits und die Hinweise von DL1BZ bleiben unten erhalten.
+
+## Was hier dazugekommen ist
+
+- Automatischer Bluetooth-Wiederaufbau zur IC-705 inklusive Pairing-Seite mit Pairing-Code
+- Drei Displayseiten: Hauptanzeige, WLAN, Bluetooth; Bedienung über die beiden Tasten
+- WLAN als Access Point oder im Heimnetz mit Weboberfläche zur Bandspannungskorrektur
+- PTT-Failsafe: fällt die Bluetooth- bzw. CI-V-Verbindung aus, gehen alle PTT-Ausgänge nach 5 Sekunden auf RX
+- Überarbeitete Anzeige im IC-705-Frequenzformat
+
+## Dokumentation und Build
+
+- Deutsches Handbuch: [HANDBUCH.md](HANDBUCH.md), als PDF [HANDBUCH.pdf](HANDBUCH.pdf)
+- Der Build läuft mit PlatformIO: `pio run` bzw. `pio run -t upload`; die Konfiguration steht in [platformio.ini](platformio.ini)
+
+---
+
+# Original-README von DL1BZ
+
 ---
 ## Important notification, please read this first
 

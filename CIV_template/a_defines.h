@@ -154,6 +154,23 @@ const String FilStr[4] = {
 //!// put your own defines here if necessary:
 // e.g. :
 
+// Keep the UI inside a slightly small enclosure cutout.
+#define TFT_RIGHT_INSET   14
+#define TFT_BOTTOM_INSET   8
+#define TFT_UI_WIDTH     (240 - TFT_RIGHT_INSET)
+#define TFT_UI_HEIGHT    (135 - TFT_BOTTOM_INSET)
+#define TFT_HDR_LINE_Y    20
+#define TFT_FREQ_Y        26
+#define TFT_FREQ_H        40
+#define TFT_BOT_Y         72
+#define TFT_BOT_H         55
+#define TFT_BAND_W       105
+#define TFT_TX_W          42
+#define TFT_TX_X         (TFT_UI_WIDTH - TFT_TX_W)
+#define TFT_MODE_X       TFT_BAND_W
+#define TFT_MODE_W       (TFT_TX_X - TFT_MODE_X)
+#define TFT_TXPWR_X      (TFT_UI_WIDTH - 69)
+
 
 //------------------------------------------------------------------------------------------------------------
 // Debugging ...

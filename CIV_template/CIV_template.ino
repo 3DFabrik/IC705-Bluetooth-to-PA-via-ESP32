@@ -68,6 +68,9 @@ Note: Please be careful if you want to use the RX/TX info as a PTT for PAs - the
 
 #include <CIVmaster.h>  // CIVcmds.h will be included automatically in addition
 
+void btLinkSetup();
+void btLinkLoop();
+
 //!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 // First, select the radio in use by commenting/uncommenting the matching lines ! 
 //!//
@@ -152,6 +155,8 @@ uint16_t    ts_Mod_sent   = 0;   // time stamp[ms] of the last ModMode query sen
 bool        CIVwaitForAnswer = false; // if true, a command has been sent to the radio which
                                       // has not been answered yet
 
+volatile bool G_btBusy = false;       // true while Bluetooth stack is restarted / reconnecting
+
 
 // Global variables of the radio data -------------------------------------------
 // in general, the initial values are set to an undefined state in order 
@@ -204,6 +209,9 @@ void setup() {
 
   //!// put your setup code (independent from civ) here ... or put it into file z_userprog.ino
   userSetup();
+#ifdef useBT
+  btLinkSetup();
+#endif
 
   // initialise the baseloop timers ...
   t_curr_lp = millis();
@@ -222,11 +230,13 @@ void loop() {
 
     set_delayMeas;  // debugging on ESP32: check the trigger input and store the time when input changes
 
-    // first, read and process the answers from the radio (if available)
-    CIV_getProcessAnswers();
+    if (!G_btBusy) {
+      // first, read and process the answers from the radio (if available)
+      CIV_getProcessAnswers();
 
-    // second, write commands to the radio (if possible and necessary)
-    CIV_sendCmds();
+      // second, write commands to the radio (if possible and necessary)
+      CIV_sendCmds();
+    }
 
     // at this point, all avaliable data of the radio have been handled - CIV processing done !
     // the variables in the "database" variables have been updated, if necessary you can work with them

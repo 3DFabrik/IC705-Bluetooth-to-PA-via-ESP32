@@ -45,9 +45,41 @@ const char* password = "passw0rd";
 
 #define NUM_BANDS 13   /* Number of Bands (depending on the radio) */
 
+// Hooks & shared state from zz_webui.ino
+extern bool          G_overlayActive;
+extern int16_t       G_corrFact[11];
+extern const int16_t PA_BASE_VOLTAGE[11];
+extern int           G_lastBaseVoltage;
+extern int           G_lastCorrFact;
+extern int           G_lastBandvoltage;
+extern int           G_lastDAC;
+extern unsigned long G_lastFreqKHz;
+void webuiSetup();
+void webuiLoop();
+void drawWifiDot();
+void applyBandVoltage(uint8_t bandcode);
+void redrawMainScreen();
+void drawMainHeader();
+void btLinkSetup();
+void btLinkLoop();
+bool btLinkConnected();
+bool btLinkPairing();
+bool btLinkPairCodeValid();
+uint32_t btLinkPairCode();
+String btLinkMacText();
+bool btLinkTakeUiDirty();
+uint32_t btLinkPairRemainMs();
+void btLinkArmPairing();
+void btLinkStartPairing();
+void setRXTX(uint8_t newState);
+
 //-----------------------------------------------------------------------------------------
 //for TFT
 TFT_eSPI tft = TFT_eSPI();
+TFT_eSprite spr = TFT_eSprite(&tft);   // Single reusable 1-bit off-screen buffer (240x55 = 1650 bytes!)
+bool sprReady = false;
+static uint16_t G_lastWifiDotColor = 0x1234; // sentinel so first draw always runs
+static bool G_freqBgDrawn = false;
 
 #define screen_width  240       //placement of text etc must fit withing these boundaries.
 #define screen_heigth 135
@@ -119,16 +151,14 @@ void  userPTT(uint8_t newState) {
 #ifdef debug
     Serial.println(newState);                     //prints '1' for Tx, '0' for Rx
 #endif
-    tft.setFreeFont(&FreeSansBold9pt7b);        //previous setup text was smaller.
-    //tft.setTextColor(WHITE) ;
-
-
-    if (newState) {                                    // '1' = Tx mode
-       Draw_TX();
-    }   //Tx mode
-    else {
-       Draw_RX();
-    } //Rx mode
+    if (!G_overlayActive) {
+      if (newState) {                                    // '1' = Tx mode
+         Draw_TX();
+      }   //Tx mode
+      else {
+         Draw_RX();
+      } //Rx mode
+    }
 
 #ifdef Inv_PTT 
     digitalWrite(PTTpin, !newState);    //--inverted-- output version:  Clr =Tx, Hi =Rx  
@@ -153,6 +183,58 @@ void  userPTT(uint8_t newState) {
         digitalWrite(PTTpinUHF, newState);
     }
 #endif 
+}
+
+static const unsigned long PTT_FAILSAFE_MS = 5000;
+static bool G_pttFailsafeArmed = false;
+static bool G_pttFailsafeTripped = false;
+static unsigned long G_pttFailsafeStartMs = 0;
+
+static bool pttCatLinkOk() {
+#ifdef useBT
+    if (!btLinkConnected()) return false;
+#endif
+    return (G_radioOn == RADIO_ON);
+}
+
+static void forcePttRxPins() {
+#ifdef Inv_PTT
+    digitalWrite(PTTpin, HIGH);
+    digitalWrite(PTTpinHF, HIGH);
+    digitalWrite(PTTpinVHF, HIGH);
+    digitalWrite(PTTpinUHF, HIGH);
+#else
+    digitalWrite(PTTpin, LOW);
+    digitalWrite(PTTpinHF, LOW);
+    digitalWrite(PTTpinVHF, LOW);
+    digitalWrite(PTTpinUHF, LOW);
+#endif
+}
+
+static void pttFailsafeLoop() {
+    if (pttCatLinkOk()) {
+        G_pttFailsafeArmed = false;
+        G_pttFailsafeTripped = false;
+        return;
+    }
+
+    if (!G_pttFailsafeArmed) {
+        G_pttFailsafeArmed = true;
+        G_pttFailsafeStartMs = millis();
+        return;
+    }
+
+    if (G_pttFailsafeTripped) return;
+    if ((millis() - G_pttFailsafeStartMs) < PTT_FAILSAFE_MS) return;
+
+    G_pttFailsafeTripped = true;
+    forcePttRxPins();
+    if (G_RXTX) {
+        setRXTX(0);
+    }
+#ifdef debug
+    Serial.println("[PTT] Failsafe: Verbindung weg, PTT aus");
+#endif
 }
 
 //=========================================================================================
@@ -215,52 +297,90 @@ byte get_Band(unsigned long frq) {
 //------------------------------------------------------------------
 void show_Meters(void)
 {
+    if (G_overlayActive) return;
 
-    // Show Freq[KHz]
-    tft.setCursor(5, 120);                //- 
-    tft.fillRect(0, 80, 105, 55, BLACK);   //-erase   x,y,width, height 
-    tft.drawRoundRect(0, 80, 105, 55, 5, WHITE);
-    tft.setTextColor(YELLOW);               //-
-    tft.setFreeFont(&FreeSansBold9pt7b);
-    tft.setTextSize(2);
-    tft.print(band2string[G_currentBand]); //-
-
+    tft.drawRoundRect(0, TFT_BOT_Y, TFT_BAND_W, TFT_BOT_H, 5, WHITE);
+    if (sprReady) {
+      spr.fillRect(0, 0, 97, 47, 0);
+      spr.setTextColor(1, 0);
+      spr.setFreeFont(&FreeSansBold18pt7b);
+      spr.setTextSize(1);
+      String bandStr = band2string[G_currentBand];
+      bandStr.trim();
+      spr.setCursor(2, 34);
+      spr.print(bandStr);
+      tft.setBitmapColor(WHITE, BLACK);
+      spr.pushSprite(4, TFT_BOT_Y + 4, 0, 0, 97, 47);
+    } else {
+      tft.fillRect(0, TFT_BOT_Y, TFT_BAND_W, TFT_BOT_H, BLACK);
+      tft.drawRoundRect(0, TFT_BOT_Y, TFT_BAND_W, TFT_BOT_H, 5, WHITE);
+      tft.setTextColor(WHITE, BLACK);
+      tft.setFreeFont(&FreeSansBold18pt7b);
+      tft.setTextSize(1);
+      String bandStr = band2string[G_currentBand];
+      bandStr.trim();
+      tft.setCursor(6, TFT_BOT_Y + 38);
+      tft.print(bandStr);
+    }
+    tft.setFreeFont(NULL);
 }
 
 void show_Mode(uint8_t newModMode, uint8_t newRXfilter)
 {
-       tft.setFreeFont(NULL);         // Set font to GLCD
-       // tft.setFreeFont(&FreeSans9pt7b);
-       // tft.setFreeFont(&Tiny3x3a2pt7b);
-       tft.fillRect(105, 80, 85, 55, BLACK);   //erase previous freq   vk3pe x,y,width,height,colour 10,40,137,40
-       tft.drawRoundRect(105, 80, 85, 55, 5, WHITE);
-       tft.setTextSize(2);
-       tft.setCursor(115, 90);
-       tft.setTextColor(YELLOW);
-       tft.print(modModeStr[newModMode]);
-       tft.setCursor(115, 115);
-       tft.print(FilStr[newRXfilter]);
-
+       if (G_overlayActive) return;
+       String modStr = modModeStr[newModMode];
+       String filStr = FilStr[newRXfilter];
+       modStr.trim();
+       filStr.trim();
+       tft.drawRoundRect(TFT_MODE_X, TFT_BOT_Y, TFT_MODE_W, TFT_BOT_H, 5, WHITE);
+       if (sprReady) {
+         spr.fillRect(0, 0, TFT_MODE_W - 6, 47, 0);
+         spr.setFreeFont(&FreeSans9pt7b);
+         spr.setTextSize(1);
+         spr.setTextColor(1, 0);
+         spr.setCursor(2, 18);
+         spr.print(modStr);
+         spr.setCursor(2, 40);
+         spr.print(filStr);
+         tft.setBitmapColor(WHITE, BLACK);
+         spr.pushSprite(TFT_MODE_X + 3, TFT_BOT_Y + 4, 0, 0, TFT_MODE_W - 6, 47);
+       } else {
+         tft.fillRect(TFT_MODE_X, TFT_BOT_Y, TFT_MODE_W, TFT_BOT_H, BLACK);
+         tft.drawRoundRect(TFT_MODE_X, TFT_BOT_Y, TFT_MODE_W, TFT_BOT_H, 5, WHITE);
+         tft.setFreeFont(&FreeSans9pt7b);
+         tft.setTextSize(1);
+         tft.setTextColor(WHITE, BLACK);
+         tft.setCursor(TFT_MODE_X + 6, TFT_BOT_Y + 22);
+         tft.print(modStr);
+         tft.setCursor(TFT_MODE_X + 6, TFT_BOT_Y + 44);
+         tft.print(filStr);
+       }
+       tft.setFreeFont(NULL);
 }
 
 void user_TXPWR(unsigned short getTXPWR) {
+       if (G_overlayActive) return;
        unsigned long TXPWR_W;
        TXPWR_W=((getTXPWR*100)/255); // calculate in procent like IC705
 
-       tft.setFreeFont(NULL);         // Set default font
-       tft.setTextSize(2);
-       tft.fillRect(170, 1, 65, 28, MAROON); // productive setting background
-       // tft.fillRect(170, 1, 65, 28, BLACK); //debug setting background
-       tft.setTextColor(WHITE);  // print TXPWR white if output power < 4W 
+       uint16_t fg = WHITE;
        if (getTXPWR > 101) {
-         tft.setTextColor(YELLOW); // print TXPWR yellow if out > 4W for attention of PA max. input power
+         fg = YELLOW; // print TXPWR yellow if out > 4W for attention of PA max. input power
        }
        if (getTXPWR > 128) {
-         tft.setTextColor(ORANGE); // print TXPWR orange if out > 5W for attention of PA max. input power
+         fg = ORANGE; // print TXPWR orange if out > 5W for attention of PA max. input power
        }
-       tft.setCursor(170,7);
-       tft.print(0.1 * TXPWR_W, 1); //output TXPWR as Watt with one decimal digit
-       tft.println("W"); // add W for display TXPWR value
+
+       String pwr = String(0.1 * TXPWR_W, 1) + "W";
+       tft.fillRect(TFT_TXPWR_X, 0, TFT_UI_WIDTH - TFT_TXPWR_X, TFT_HDR_LINE_Y, BLACK);
+       tft.setFreeFont(&FreeSans9pt7b);
+       tft.setTextSize(1);
+       tft.setTextDatum(TR_DATUM);
+       tft.setTextColor(fg, BLACK);
+       tft.drawString(pwr, TFT_UI_WIDTH - 2, 0);
+       tft.setTextDatum(TL_DATUM);
+       tft.setFreeFont(NULL);
+       tft.drawFastHLine(0, TFT_HDR_LINE_Y, TFT_UI_WIDTH, WHITE);
 }
 
 #ifdef WIFI
@@ -294,49 +414,165 @@ void init_DAC() {
   ledcAttachPin(LED, ledChannel);
 }
 
+static void Draw_RXTXLabel(bool tx) {
+        const int x = TFT_TX_X;
+        const int y = TFT_BOT_Y;
+        const uint16_t fg = tx ? RED : GREEN;
+        const char* label = tx ? "TX" : "RX";
+
+        tft.fillRect(x, y, TFT_TX_W, TFT_BOT_H, BLACK);
+        tft.drawRoundRect(x, y, TFT_TX_W, TFT_BOT_H, 5, WHITE);
+        tft.setFreeFont(&FreeSans12pt7b);
+        tft.setTextSize(1);
+        tft.setTextColor(fg, BLACK);
+        tft.setCursor(x + (TFT_TX_W - tft.textWidth(label)) / 2, y + 36);
+        tft.print(label);
+        tft.setFreeFont(NULL);
+        tft.setTextSize(1);
+}
+
 void Draw_TX() {
-        tft.fillRoundRect(190, 80, 50, 55, 10, RED);
-        tft.drawLine(215, 88, 215, 128, WHITE);
-        tft.drawLine(194, 88, 215, 103, WHITE);
-        tft.drawLine(235, 88, 215, 103, WHITE);
-        // tft.print("Tx");
+        Draw_RXTXLabel(true);
 }
 
 void Draw_RX() {
-        tft.fillRoundRect(190, 80, 50, 55, 10, GREEN);
-        tft.fillRect(197, 90, 15, 30, BLACK);
-        tft.drawLine(232, 85, 232, 125, BLACK);
-        tft.drawLine(232, 85, 212, 90, BLACK);
-        tft.drawLine(232, 125, 212, 120, BLACK);
-        // tft.print("Rx");
+        Draw_RXTXLabel(false);
 }
 
 void Clear_Scr() {
-        tft.fillRect(0, 31, 240, 104, BLACK);
+        G_freqBgDrawn = false;
+        tft.fillRect(0, TFT_HDR_LINE_Y + 1, 240, 135 - TFT_HDR_LINE_Y - 1, BLACK);
 }
 
 void BT_Conn_Status(const char* read_Conn_Status) {
+    if (G_overlayActive) return;
     const char* Conn_Yes = strstr(read_Conn_Status, "R_ON");
 
-    tft.setFreeFont(NULL);         // Set default font
-    tft.setTextSize(2);
-   
     if (read_Conn_Status == Conn_Yes) {
-      tft.fillRect(80, 1, 85, 28, MAROON); // productive setting background
-      tft.setTextColor(GREEN);
-      tft.setCursor(80,7);
-      tft.print("BT CAT");
+      tft.fillRect(80, 0, TFT_TXPWR_X - 80, TFT_HDR_LINE_Y, BLACK);
+      tft.setFreeFont(&FreeSans9pt7b);
+      tft.setTextSize(1);
+      tft.setTextDatum(TL_DATUM);
+      tft.setTextColor(GREEN, BLACK);
+      tft.drawString("BT CAT", 82, 0);
+      tft.setFreeFont(NULL);
+      tft.drawFastHLine(0, TFT_HDR_LINE_Y, TFT_UI_WIDTH, WHITE);
       Clear_Scr();
-      Draw_RX();
+      if (G_frequency > 0) drawFrequencyBox(G_frequency, G_frequency / 1000);
+      show_Meters();
+      show_Mode(G_Mod, G_RXfilter);
+      if (G_RXTX) Draw_TX(); else Draw_RX();
     } else {
-      tft.fillRect(80, 1, 155, 28, MAROON); // productive setting background
-      tft.setTextColor(WHITE);
-      tft.setCursor(80,7);
-      tft.print("OFFLINE");
-      Clear_Scr(); // clear screen
-      tft.setCursor(0,40);
-      tft.print("Please pair\n\nyour ICOM IC-705\n\nvia Bluetooth !");
+      tft.fillRect(80, 0, TFT_UI_WIDTH - 80, TFT_HDR_LINE_Y, BLACK);
+      tft.setFreeFont(&FreeSans9pt7b);
+      tft.setTextSize(1);
+      tft.setTextDatum(TL_DATUM);
+      tft.setTextColor(WHITE, BLACK);
+      tft.drawString("OFFLINE", 82, 0);
+      tft.setFreeFont(NULL);
+      tft.drawFastHLine(0, TFT_HDR_LINE_Y, TFT_UI_WIDTH, WHITE);
+      Clear_Scr();
+      tft.setFreeFont(&FreeSans12pt7b);
+      tft.setTextSize(1);
+      tft.setTextColor(WHITE, BLACK);
+      tft.setCursor(4, 52);
+      tft.print("Please pair");
+      tft.setCursor(4, 78);
+      tft.print("your IC-705");
+      tft.setCursor(4, 104);
+      tft.print("via Bluetooth");
+      tft.setFreeFont(NULL);
     }
+    G_lastWifiDotColor = 0x1234;
+    drawWifiDot();
+}
+
+//------------------------------------------------------------
+// calculate & output DAC band voltage (using NVS corrFact)
+//------------------------------------------------------------
+void applyBandVoltage(uint8_t bandcode) {
+    int baseMv = 0;
+    int corrMv = 0;
+
+    if (bandcode < 11) {
+        baseMv = PA_BASE_VOLTAGE[bandcode];
+        corrMv = G_corrFact[bandcode];
+        bandvoltage = baseMv + corrMv;
+        if (bandvoltage < 0) bandvoltage = 0;
+        if (bandvoltage > 3300) bandvoltage = 3300;
+    } else {
+        bandvoltage = 0;
+    }
+
+    int sendDAC = bandvoltage * 1024 / 3300; // 1024 ~= 3V3 without load
+    if (sendDAC < 0) sendDAC = 0;
+    if (sendDAC > 1023) sendDAC = 1023;
+
+    G_lastBaseVoltage = baseMv;
+    G_lastCorrFact    = corrMv;
+    G_lastBandvoltage = bandvoltage;
+    G_lastDAC         = sendDAC;
+
+    Serial.print("Bandvoltage in mV for XIEGU-PA with LOAD: "); Serial.println(bandvoltage);
+    Serial.print("Correct factor in mV                    : "); Serial.println(corrMv);
+    Serial.print("Send value to DAC: ");     Serial.println(sendDAC);
+
+    // set analog voltage for bandswitching on PA for XIEGU protocol, e.g. XPA125B or Micro PA50 at PIN 27
+    ledcWrite(ledChannel, sendDAC); // send to ESP32-DAC
+}
+
+static String formatFreqIc705(unsigned long frequency) {
+    unsigned long mhz = frequency / 1000000UL;
+    unsigned long khz = (frequency / 1000UL) % 1000UL;
+    unsigned long hz10 = (frequency / 10UL) % 100UL;
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%lu.%03lu.%02lu", mhz, khz, hz10);
+    return String(buf);
+}
+
+static void drawFrequencyBox(unsigned long frequency, unsigned long freq_kHz) {
+    if (G_overlayActive) return;
+    (void)freq_kHz;
+
+    String freqStr = formatFreqIc705(frequency);
+    const GFXfont* freqFont = &FreeSans24pt7b;
+    int sprBaseline = 33;
+    int tftBaseline = TFT_FREQ_Y + 35;
+    tft.setFreeFont(freqFont);
+    tft.setTextSize(1);
+    int tw = tft.textWidth(freqStr);
+    if (tw > TFT_UI_WIDTH - 4) {
+      freqFont = &FreeSans18pt7b;
+      sprBaseline = 31;
+      tftBaseline = TFT_FREQ_Y + 33;
+      tft.setFreeFont(freqFont);
+      tw = tft.textWidth(freqStr);
+    }
+    int cx = 2 + ((TFT_UI_WIDTH - 4 - tw) / 2);
+    if (cx < 2) cx = 2;
+
+    if (sprReady) {
+      if (!G_freqBgDrawn) {
+        tft.fillRoundRect(0, TFT_FREQ_Y, TFT_UI_WIDTH, TFT_FREQ_H, 5, NAVY);
+        G_freqBgDrawn = true;
+      }
+      spr.fillRect(0, 0, TFT_UI_WIDTH - 4, 36, 0);
+      spr.setFreeFont(freqFont);
+      spr.setTextSize(1);
+      spr.setTextColor(1, 0);
+      spr.setCursor(cx - 2, sprBaseline);
+      spr.print(freqStr);
+      tft.setBitmapColor(WHITE, NAVY);
+      spr.pushSprite(2, TFT_FREQ_Y + 2, 0, 0, TFT_UI_WIDTH - 4, 36);
+    } else {
+      tft.fillRoundRect(0, TFT_FREQ_Y, TFT_UI_WIDTH, TFT_FREQ_H, 5, NAVY);
+      tft.setFreeFont(freqFont);
+      tft.setTextSize(1);
+      tft.setTextColor(WHITE, NAVY);
+      tft.setCursor(cx, tftBaseline);
+      tft.print(freqStr);
+    }
+    tft.setFreeFont(NULL);
 }
 
 //------------------------------------------------------------
@@ -347,28 +583,10 @@ void set_PAbands(unsigned long frequency) {
     unsigned long freq_kHz;
     
     freq_kHz = G_frequency / 1000;            // frequency is now in kHz
+    G_lastFreqKHz = freq_kHz;
     G_currentBand = get_Band(freq_kHz);     // get band according the current frequency
 
-    // tft.setFreeFont(&FreeSansBold9pt7b);   //bigger numbers etc from now on. <<<<<<<<-------------------
-    // tft.setFreeFont(&FreeMonoBold18pt7b);
-    tft.setFreeFont(&Orbitron_Light_32);
-    tft.setTextSize(1);
-    tft.setCursor(5, 67);
-    
-    if (freq_kHz < 100000) {
-      tft.setCursor(25, 67);                 // for bigger print size
-    } 
-    if (freq_kHz < 10000) {
-       tft.setCursor(40, 67);
-    }
-    
-    //already use white from previous :-
-    tft.fillRoundRect(0, 35, tft.width(), 40, 5, BLUE);   //erase previous freq   vk3pe x,y,width,height,colour 10,40,137,40
-    // tft.drawRoundRect(0, 35, tft.width(), 40, 5, BLACK);    //with white border.
-    tft.setTextColor(WHITE);               // at power up not set!
-    // mod by DL1BZ
-    tft.print(0.000001 * frequency, 5);    //show Frequency in MHz with 5 decimal digits
-    // tft.println("M"); // add W for display TXPWR value
+    drawFrequencyBox(frequency, freq_kHz);
 
 #ifdef debug
     // Test-output to serial monitor:
@@ -377,144 +595,26 @@ void set_PAbands(unsigned long frequency) {
     Serial.println(band2string[G_currentBand]);
  #endif
 
-    // MR Hier stellen we het voltage in
-        int bandcode;
-    bandcode = G_currentBand;
-        int sendDAC;  // calculated value we will send to DAC at the end
-        int corrFact; // because if a load exist like PA we will have a lower, non-linear voltage output as calculated
-        corrFact = 0; // add a little bit more mV, here with R=470Ohm and C=22uF at PIN 27
-
-    switch (bandcode) {
-    case 0:  // 160M
-        // Manual XPA125B 230mV
-        bandvoltage=230; // in mV
-        // 3
-        corrFact = 6;
-        bandvoltage = bandvoltage + corrFact; // add corrFact for new bandvoltage for calculate
-        break;
-    case 1:  // 80M
-        // Manual XPA125B 460mV
-        bandvoltage = 460;
-        // 4
-        corrFact = 14;
-        bandvoltage = bandvoltage + corrFact; // add corrFact for new bandvoltage for calculate
-        break;
-    case 2:  // 60M
-        // Manual XPA125B 690mV
-        bandvoltage = 690;
-        // 5
-        corrFact = 19;
-        bandvoltage = bandvoltage + corrFact; // add corrFact for new bandvoltage for calculate
-        break;
-    case 3:  // 40M
-        // Manual XPA125B 920mV
-        bandvoltage = 920;
-        // 8
-        corrFact = 26;
-        bandvoltage = bandvoltage + corrFact; // add corrFact for new bandvoltage for calculate
-        break;
-    case 4:  // 30M
-        // Manual XPA125B 1150mV
-        bandvoltage = 1150;
-        // 8
-        corrFact = 30;
-        bandvoltage = bandvoltage + corrFact; // add corrFact for new bandvoltage for calculate
-        break;
-    case 5:  // 20M
-        // Manual XPA125B 1380mV
-        bandvoltage = 1380;
-        // 9
-        corrFact = 35;
-        bandvoltage = bandvoltage + corrFact; // add corrFact for new bandvoltage for calculate
-        break;
-    case 6:  // 17M
-        // Manual XPA125B 1610mV
-        bandvoltage = 1610;
-        // 9
-        corrFact = 44;
-        bandvoltage = bandvoltage + corrFact; // add corrFact for new bandvoltage for calculate
-        break;
-    case 7:  // 15M
-        // Manual XPA125B 1840mV
-        bandvoltage = 1840;
-        // 10
-        corrFact = 58;
-        bandvoltage = bandvoltage + corrFact; // add corrFact for new bandvoltage for calculate
-        break;
-    case 8:  // 12M
-        // Manual XPA125B 2070mV
-        bandvoltage = 2070;
-        // 12
-        corrFact = 55;
-        bandvoltage = bandvoltage + corrFact; // add corrFact for new bandvoltage for calculate
-        break;
-    case 9:  // 10M
-        // Manual XPA125B 2300mV
-        bandvoltage = 2300;
-        // 15
-        corrFact = 63;
-        bandvoltage = bandvoltage + corrFact; // add corrFact for new bandvoltage for calculate
-        break;
-    case 10:  // 6M
-        // Manual XPA125B 2530mV
-        bandvoltage = 2530;
-        // 15
-        corrFact = 71;
-        bandvoltage = bandvoltage + corrFact; // add corrFact for new bandvoltage for calculate
-        break;
-    case 11:  // 2M
-        bandvoltage = 0;
-        break;
-    case 12:  // 70CM
-        bandvoltage = 0;
-        break;
-    case 13:  // NDEF
-        bandvoltage = 0;
-        break;
-
-    }
-
-    
     if (freq_kHz > 0 && freq_kHz < 60000) {
         digitalWrite(C_RELAIS, LOW);
         HF_ptt_Enable = 1;
         VHF_ptt_Enable = 0;
         UHF_ptt_Enable = 0;
-
-        
     }
-
-    else if
-        (freq_kHz > 144000 && freq_kHz < 148000) {
+    else if (freq_kHz > 144000 && freq_kHz < 148000) {
         digitalWrite(C_RELAIS, HIGH);
         HF_ptt_Enable = 0;
         VHF_ptt_Enable = 1;
         UHF_ptt_Enable = 0;
-
     }
-    else if
-        (freq_kHz > 430000 && freq_kHz < 470000) {
+    else if (freq_kHz > 430000 && freq_kHz < 470000) {
         digitalWrite(C_RELAIS, HIGH);
         HF_ptt_Enable = 0;
         VHF_ptt_Enable = 0;
         UHF_ptt_Enable = 1;
-
     }
 
-    Serial.print("Bandvoltage in mV for XIEGU-PA with LOAD: "); Serial.println(bandvoltage);
-    Serial.print("Correct factor in mV                    : "); Serial.println(corrFact);
-
-    sendDAC = bandvoltage * 1024 / 3300; // a value at 1024 is 3V3 output without load
-    
-    // check if the value not greater as 1024 because we use a resolution of 10bit = 2^10 = 1024 = 3V3
-    if (sendDAC > 1024) {
-      sendDAC = 1024;
-    }
-    
-    Serial.print("Send value to DAC: ");     Serial.println(sendDAC);
-    
-    // set analog voltage for bandswitching on PA for XIEGU protocol, e.g. XPA125B or Micro PA50 at PIN 27
-    ledcWrite(ledChannel, sendDAC); // send to ESP32-DAC
+    applyBandVoltage(G_currentBand);
 
     show_Meters();            //Show frequency in kHz and band in Meters (80m etc) on TFT
 }
@@ -542,23 +642,72 @@ void init_TFT(void)
 
     tft.fillScreen(BLACK);
     tft.setRotation(1);
-    tft.fillRoundRect(0, 0, tft.width(), 30, 5, MAROON);   // background for screen title
-    tft.drawRoundRect(0, 0, tft.width(), 30, 5, WHITE);    //with white border.
 
-    tft.setTextSize(2);                  //for default Font only.Font is later changed.
-    tft.setTextColor(YELLOW);
-    tft.setCursor(10, 7);                //top line
-    tft.print("IC705");
+    // Allocate one reusable 240x55 1-bit off-screen buffer (~1.65 KB instead of 26.4 KB!)
+    // Keeps plenty of heap free for Classic Bluetooth + WiFi AP/STA + WebServer
+    spr.setColorDepth(1);
+    sprReady = (spr.createSprite(240, 55) != nullptr);
 
-    tft.setTextColor(WHITE);            //white from now on
+    drawMainHeader();
+    G_lastWifiDotColor = 0x1234;
+    drawWifiDot();
+}
 
-    tft.setCursor(185, 45);               //
-    // tft.setTextSize(3);
-    // tft.print("MHz");
+void drawMainHeader() {
+    tft.fillRect(0, 0, 240, TFT_HDR_LINE_Y, BLACK);
+    tft.setFreeFont(&FreeSans9pt7b);
     tft.setTextSize(1);
-    // tft.setCursor(150, 95) ; 
-    // tft.setCursor(135, 107);             //
-    // tft.print("band");                   //"160m" etc   or Out if invalid Freq. for Ham bands.
+    tft.setTextDatum(TL_DATUM);
+    tft.setTextColor(WHITE, BLACK);
+    tft.drawString("IC705", 4, 0);
+    tft.drawFastHLine(0, TFT_HDR_LINE_Y, TFT_UI_WIDTH, WHITE);
+    tft.setFreeFont(NULL);
+}
+
+void redrawMainScreen() {
+    G_freqBgDrawn = false;
+    tft.fillScreen(BLACK);
+    drawMainHeader();
+
+    if (G_radioOn == RADIO_ON) {
+      tft.fillRect(80, 0, TFT_TXPWR_X - 80, TFT_HDR_LINE_Y, BLACK);
+      tft.setFreeFont(&FreeSans9pt7b);
+      tft.setTextSize(1);
+      tft.setTextDatum(TL_DATUM);
+      tft.setTextColor(GREEN, BLACK);
+      tft.drawString("BT CAT", 82, 0);
+      tft.setFreeFont(NULL);
+      user_TXPWR(G_TXPWR);
+      tft.drawFastHLine(0, TFT_HDR_LINE_Y, TFT_UI_WIDTH, WHITE);
+      if (G_frequency > 0) {
+        tft.fillRoundRect(0, TFT_FREQ_Y, TFT_UI_WIDTH, TFT_FREQ_H, 5, NAVY);
+        drawFrequencyBox(G_frequency, G_frequency / 1000);
+      }
+      show_Meters();
+      show_Mode(G_Mod, G_RXfilter);
+      if (G_RXTX) Draw_TX(); else Draw_RX();
+    } else {
+      tft.fillRect(80, 0, TFT_UI_WIDTH - 80, TFT_HDR_LINE_Y, BLACK);
+      tft.setFreeFont(&FreeSans9pt7b);
+      tft.setTextSize(1);
+      tft.setTextDatum(TL_DATUM);
+      tft.setTextColor(WHITE, BLACK);
+      tft.drawString("OFFLINE", 82, 0);
+      tft.setFreeFont(NULL);
+      tft.drawFastHLine(0, TFT_HDR_LINE_Y, TFT_UI_WIDTH, WHITE);
+      tft.setFreeFont(&FreeSans12pt7b);
+      tft.setTextSize(1);
+      tft.setTextColor(WHITE, BLACK);
+      tft.setCursor(4, 52);
+      tft.print("Please pair");
+      tft.setCursor(4, 78);
+      tft.print("your IC-705");
+      tft.setCursor(4, 104);
+      tft.print("via Bluetooth");
+      tft.setFreeFont(NULL);
+    }
+    G_lastWifiDotColor = 0x1234;
+    drawWifiDot();
 }
 
 //=========================================================================================
@@ -588,7 +737,7 @@ void  userSetup() {
 
     userPTT(0);  // initialize the "RX" symbol in the screen
 
-
+    webuiSetup(); // start WiFi (AP/STA/OFF), buttons & Webinterface
 
     #ifdef WIFI
     setup_wifi();
@@ -598,5 +747,9 @@ void  userSetup() {
 //-------------------------------------------------------------------------------------
 // this will be called in the baseloop every BASELOOP_TICK[ms]
 void  userBaseLoop() {
-
+    pttFailsafeLoop();
+    webuiLoop();
+#ifdef useBT
+    btLinkLoop();
+#endif
 }
